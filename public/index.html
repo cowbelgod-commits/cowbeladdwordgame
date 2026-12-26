@@ -1,291 +1,125 @@
-<!DOCTYPE html>
-<html lang="zh-Hant">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
-  <title>一字乾坤</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <style>
-    html, body { background: #000; color: #fff; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow-x: hidden; -webkit-tap-highlight-color: transparent; }
-    body { min-height: 100dvh; padding-top: max(4.5rem, env(safe-area-inset-top)); padding-bottom: max(1.5rem, env(safe-area-inset-bottom)); }
-    .pop { animation: pop 0.25s cubic-bezier(0.16, 1, 0.3, 1); }
-    @keyframes pop { 0% { opacity: 0; transform: translateY(6px) scale(0.96); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
-    .char-new { display: inline-block; animation: charBounce 0.45s cubic-bezier(0.34, 1.56, 0.64, 1); text-shadow: 0 0 18px rgba(52, 211, 153, 0.55); }
-    @keyframes charBounce { 0% { opacity: 0; transform: translateY(-10px) scale(1.35); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
-    .shake { animation: shake 0.35s ease-in-out; }
-    @keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
-    .pulse-ring { box-shadow: 0 0 20px rgba(255, 255, 255, 0.12); transition: all 0.25s ease; }
-    .pulse-ring:hover { box-shadow: 0 0 26px rgba(52, 211, 153, 0.35); border-color: rgba(52, 211, 153, 0.6); }
-    .input-glow { box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.5), 0 0 24px rgba(52, 211, 153, 0.2); }
-    .thin-scroll::-webkit-scrollbar { width: 4px; }
-    .thin-scroll::-webkit-scrollbar-track { background: transparent; }
-    .thin-scroll::-webkit-scrollbar-thumb { background: #27272a; border-radius: 9999px; }
-  </style>
-</head>
-<body class="flex flex-col items-center justify-center px-4 sm:px-6 select-none relative">
+const SYSTEM_PROMPT = `你是「一字乾坤」繁體中文文字遊戲的最高裁判。玩家每次在原句中僅插入 1 個字，你必須嚴格判定新句是否成立並給出 0~100 分，並只輸出 JSON 格式：{"is_valid": boolean, "score": number, "comment": string}。
+【第一關：合法性判定 (is_valid)】
+- 必須是自然、通順、有明確語義的繁體中文詞語、片語、詩句、成語或完整句子。
+- 若為無意義亂碼、強行堆砌生僻字、語法徹底斷裂、或純粹為了湊字數的無意義重複字（如「啊啊啊」、「一一一」），一律判 false！
+- 若新句有明顯合理讀法（包括諧音雙關、成語改寫、詩意留白），可判 true。
+【第二關：嚴格評分標準 (0~100，僅當 is_valid 為 true 時給分)】
+- 0~15 分（敷衍灌水）：加「的、了、吧、嗎、啊、呢、個、很、真、就、都、也、在、是、有」等虛字/口水字，或毫無資訊增量的疊字。
+- 20~45 分（平淡普通）：語法通順但缺乏想像力，屬於最常見的平庸接法。
+- 50~75 分（巧思妙接）：詞性轉換自然、形成佳詞或成語、畫面感鮮明，令人眼前一亮。
+- 80~100 分（神來一筆）：僅憑 1 字徹底翻轉全句意境、一語雙關、極具文學張力或拍案叫絕的幽默反轉。
+【第三關：簡短講評 (comment)】
+- 用繁體中文給出 1 句犀利、幽默且精準的講評（18字以內），點出加字後的亮點或敗筆。`;
 
-  <header class="fixed top-4 sm:top-6 inset-x-0 flex justify-center z-10 pointer-events-none">
-    <button id="promptAddBtn" type="button"
-      class="pointer-events-auto pulse-ring px-5 py-2 rounded-full bg-zinc-950/90 backdrop-blur border border-zinc-800 text-xs sm:text-sm font-medium tracking-widest text-zinc-200 active:scale-95">
-      請在句中加 1 個字
-    </button>
-  </header>
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+};
 
-  <main id="mainBox" class="w-full max-w-xl flex flex-col items-center gap-6 sm:gap-8 text-center">
-    <div class="text-sm tracking-widest text-zinc-500">
-      分數 <span id="score" class="text-2xl sm:text-3xl font-bold text-white ml-1 inline-block transition-transform duration-200">0</span>
-    </div>
+function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...CORS_HEADERS,
+    },
+  });
+}
 
-    <div id="sentenceBox" class="w-full max-h-[36dvh] overflow-y-auto thin-scroll px-2 flex items-center justify-center">
-      <div id="sentenceDisplay" class="w-full text-3xl sm:text-4xl font-bold tracking-wider leading-relaxed break-words whitespace-pre-wrap select-text"></div>
-    </div>
+async function askMistral(apiKey, oldS, newS, addedChar) {
+  if (!apiKey) return null;
+  const resp = await fetch("https://api.mistral.ai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: "mistral-small-latest",
+      temperature: 0.4,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: `原句：「${oldS}」\n新句：「${newS}」\n新增字：「${addedChar}」` },
+      ],
+    }),
+  });
+  if (!resp.ok) return null;
+  const data = await resp.json();
+  const raw = data?.choices?.[0]?.message?.content;
+  return raw ? JSON.parse(raw) : null;
+}
 
-    <form id="gameForm" class="w-full flex flex-col gap-3">
-      <textarea id="sentenceInput" rows="1" maxlength="100000" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="在句中插入 1 個字"
-        class="w-full max-h-[32dvh] overflow-y-auto thin-scroll py-3 px-4 text-lg sm:text-xl font-bold text-center rounded-xl bg-zinc-950 border border-zinc-800 focus:border-white focus:outline-none resize-none leading-relaxed transition-colors duration-200"></textarea>
-      <button id="submitBtn" type="submit" disabled
-        class="w-full py-3.5 rounded-xl font-bold text-sm sm:text-base bg-white text-black disabled:bg-zinc-900 disabled:text-zinc-600 active:scale-[0.98] transition-all cursor-pointer disabled:cursor-not-allowed">
-        送出
-      </button>
-    </form>
+async function askGemini(apiKey, oldS, newS, addedChar) {
+  if (!apiKey) return null;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: `原句：「${oldS}」\n新句：「${newS}」\n新增字：「${addedChar}」` }] }],
+      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      generationConfig: { responseMimeType: "application/json" },
+    }),
+  });
+  if (!resp.ok) return null;
+  const data = await resp.json();
+  const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  return raw ? JSON.parse(raw) : null;
+}
 
-    <div id="feedback" class="min-h-[4.5rem] w-full px-2 flex flex-col items-center justify-center gap-1.5"></div>
-  </main>
-
-  <script>
-    const STARTERS = ["一", "人", "大", "口", "日", "月", "木", "水", "火", "心"];
-
-    const state = {
-      chars: [],
-      score: 0,
-      lastIdx: -1,
-      busy: false,
-      over: false,
-      composing: false
-    };
-
-    const $ = (id) => document.getElementById(id);
-    const normalizeText = (str) => str.replace(/[\r\n]/g, "");
-    const toChars = (str) => Array.from(normalizeText(str));
-
-    function findSingleInsert(oldChars, newChars) {
-      const oldLen = oldChars.length;
-      const newLen = newChars.length;
-      if (newLen !== oldLen + 1) return -1;
-      let i = 0, j = 0;
-      while (i < oldLen && oldChars[i] === newChars[i]) i++;
-      while (j < oldLen - i && oldChars[oldLen - 1 - j] === newChars[newLen - 1 - j]) j++;
-      return (i + j === oldLen) ? i : -1;
+export default {
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    function autoResizeInput() {
-      const el = $("sentenceInput");
-      el.style.height = "auto";
-      el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.32) + "px";
+    const url = new URL(request.url);
+    if (url.pathname !== "/api/judge") {
+      return env.ASSETS
+        ? env.ASSETS.fetch(request)
+        : jsonResponse({ ok: true, service: "yi-zi-qian-kun-worker" }, 200);
     }
 
-    function render() {
-      $("score").textContent = state.score;
-      const display = $("sentenceDisplay");
-      const len = state.chars.length;
-
-      display.className = `w-full font-bold tracking-wider leading-relaxed break-words whitespace-pre-wrap select-text ${
-        len <= 12 ? "text-3xl sm:text-4xl text-center" :
-        len <= 60 ? "text-xl sm:text-2xl text-center" :
-        "text-base sm:text-lg text-left"
-      }`;
-
-      display.textContent = "";
-      if (state.lastIdx >= 0 && state.lastIdx < len) {
-        const before = state.chars.slice(0, state.lastIdx).join("");
-        const added = state.chars[state.lastIdx];
-        const after = state.chars.slice(state.lastIdx + 1).join("");
-        if (before) display.appendChild(document.createTextNode(before));
-        const span = document.createElement("span");
-        span.className = "text-emerald-400 char-new";
-        span.textContent = added;
-        display.appendChild(span);
-        if (after) display.appendChild(document.createTextNode(after));
-      } else {
-        display.textContent = state.chars.join("");
-      }
-
-      $("sentenceInput").value = state.chars.join("");
-      autoResizeInput();
-      validate();
+    if (request.method !== "POST") {
+      return jsonResponse({ error: "Method not allowed" }, 405);
     }
 
-    function animateScore(target) {
-      const el = $("score");
-      const start = parseInt(el.textContent, 10) || 0;
-      const diff = target - start;
-      if (diff <= 0) {
-        el.textContent = target;
-        return;
-      }
-      el.classList.add("scale-125", "text-emerald-400");
-      setTimeout(() => el.classList.remove("scale-125", "text-emerald-400"), 300);
-      let step = 0;
-      const timer = setInterval(() => {
-        step++;
-        el.textContent = Math.round(start + (diff * step) / 10);
-        if (step >= 10) clearInterval(timer);
-      }, 25);
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (_) {
+      return jsonResponse({ error: "Invalid JSON" }, 400);
     }
 
-    function validate() {
-      if (state.over) {
-        $("submitBtn").disabled = false;
-        $("promptAddBtn").classList.add("opacity-40");
-        return;
-      }
-      if (state.composing) return;
-      const newChars = toChars($("sentenceInput").value);
-      const ok = !state.busy && findSingleInsert(state.chars, newChars) !== -1;
-      $("submitBtn").disabled = !ok;
-      $("promptAddBtn").classList.remove("opacity-40");
+    const oldS = String(body?.oldS || "").slice(0, 5000);
+    const newS = String(body?.newS || "").slice(0, 5001);
+    const addedChar = String(body?.addedChar || "").slice(0, 4);
+
+    if (!oldS || !newS || !addedChar) {
+      return jsonResponse({ error: "Bad request" }, 400);
     }
 
-    function showFeedback({ title, titleClass, comment }) {
-      const fb = $("feedback");
-      fb.textContent = "";
-      if (title) {
-        const t = document.createElement("div");
-        t.className = `pop font-bold ${titleClass}`;
-        t.textContent = title;
-        fb.appendChild(t);
-      }
-      if (comment) {
-        const c = document.createElement("div");
-        c.className = "pop text-sm text-zinc-400 max-w-md break-words";
-        c.textContent = comment;
-        fb.appendChild(c);
-      }
-    }
+    let result = null;
+    try {
+      result = await askMistral(env.MISTRAL_API_KEY, oldS, newS, addedChar);
+    } catch (_) {}
 
-    async function judgeWithServer(oldS, newS, addedChar) {
-      const resp = await fetch("/api/judge", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ oldS, newS, addedChar })
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      return resp.json();
-    }
-
-    function initGame() {
-      const starter = STARTERS[Math.floor(Math.random() * STARTERS.length)];
-      state.chars = [starter];
-      state.score = 0;
-      state.lastIdx = -1;
-      state.busy = false;
-      state.over = false;
-      state.composing = false;
-      $("sentenceInput").disabled = false;
-      $("submitBtn").textContent = "送出";
-      $("feedback").textContent = "";
-      render();
-      $("sentenceInput").focus();
-    }
-
-    async function handleSubmit(e) {
-      if (e) e.preventDefault();
-      if (state.over) return initGame();
-      if (state.busy || state.composing) return;
-
-      const newChars = toChars($("sentenceInput").value);
-      const idx = findSingleInsert(state.chars, newChars);
-      if (idx === -1) return;
-
-      const oldS = state.chars.join("");
-      const newS = newChars.join("");
-      const addedChar = newChars[idx];
-
-      state.busy = true;
-      $("sentenceInput").disabled = true;
-      $("submitBtn").disabled = true;
-      $("submitBtn").textContent = "裁判思考中...";
-
+    if (!result) {
       try {
-        const res = await judgeWithServer(oldS, newS, addedChar);
-        state.busy = false;
-        $("sentenceInput").disabled = false;
-        $("submitBtn").textContent = "送出";
-
-        if (!res.is_valid) {
-          state.over = true;
-          $("sentenceInput").disabled = true;
-          $("mainBox").classList.remove("shake");
-          void $("mainBox").offsetWidth;
-          $("mainBox").classList.add("shake");
-          const preview = newS.length > 24 ? `${newS.slice(0, 10)}…${newS.slice(-10)}` : newS;
-          showFeedback({
-            title: "淘汰",
-            titleClass: "text-rose-400 text-lg",
-            comment: `「${preview}」— ${res.comment || "語法不成立"}`
-          });
-          $("submitBtn").textContent = "重新開始";
-          validate();
-          return;
-        }
-
-        const pts = Math.max(0, Math.min(100, Number(res.score) || 0));
-        const color = pts === 0 ? "text-zinc-500" : pts <= 50 ? "text-amber-400" : "text-emerald-400";
-        state.chars = newChars;
-        state.lastIdx = idx;
-        state.score += pts;
-
-        showFeedback({
-          title: `+${pts} 分`,
-          titleClass: `${color} text-xl`,
-          comment: res.comment
-        });
-        render();
-        animateScore(state.score);
-        const span = $("sentenceDisplay").querySelector(".char-new");
-        if (span) span.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        $("sentenceInput").focus();
-      } catch (_) {
-        state.busy = false;
-        $("sentenceInput").disabled = false;
-        $("submitBtn").textContent = "送出";
-        showFeedback({
-          title: "",
-          titleClass: "",
-          comment: "連線異常，請再試一次"
-        });
-        validate();
-      }
+        result = await askGemini(env.GEMINI_API_KEY, oldS, newS, addedChar);
+      } catch (_) {}
     }
 
-    $("gameForm").addEventListener("submit", handleSubmit);
-    $("sentenceInput").addEventListener("compositionstart", () => { state.composing = true; });
-    $("sentenceInput").addEventListener("compositionend", () => {
-      state.composing = false;
-      autoResizeInput();
-      validate();
-    });
-    $("sentenceInput").addEventListener("input", () => {
-      autoResizeInput();
-      validate();
-    });
-    $("sentenceInput").addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !state.composing) {
-        e.preventDefault();
-        handleSubmit();
-      }
-    });
+    if (!result || typeof result.is_valid !== "boolean") {
+      return jsonResponse({ error: "AI unavailable" }, 502);
+    }
 
-    $("promptAddBtn").addEventListener("click", () => {
-      if (state.over) return initGame();
-      const input = $("sentenceInput");
-      input.focus();
-      input.classList.add("input-glow");
-      setTimeout(() => input.classList.remove("input-glow"), 500);
+    return jsonResponse({
+      is_valid: Boolean(result.is_valid),
+      score: Math.max(0, Math.min(100, Number(result.score) || 0)),
+      comment: String(result.comment || "").slice(0, 40),
     });
-
-    window.addEventListener("resize", autoResizeInput);
-    initGame();
-  </script>
-</body>
-</html>
+  },
+};
